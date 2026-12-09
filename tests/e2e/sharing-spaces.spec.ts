@@ -408,6 +408,12 @@ test.describe("sharing and Spaces", () => {
       guestPage = await guestContext.newPage();
     }
 
+    await guestContext.route("**/*", async route => {
+      const host = new URL(route.request().url()).hostname;
+      if (host === "127.0.0.1" || host === "localhost") await route.continue();
+      else await route.abort("blockedbyclient");
+    });
+
     try {
       await prepareRecordingInput(guestPage, browserName);
       await joinAsGuest(guestPage, space.id, invite.token);
