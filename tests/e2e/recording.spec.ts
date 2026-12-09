@@ -39,6 +39,10 @@ test.describe("recording and transcription", () => {
 
   for (const scenario of startupFailureCases) {
     test(`explains ${scenario.failure} and allows a clean retry`, { tag: "@cross-browser" }, async ({ page, browserName }) => {
+      test.skip(
+        browserName === "webkit" && process.platform === "linux",
+        "Playwright Linux WebKit omits window.MediaRecorder; live capture is covered in Chromium, Firefox, and real Safari",
+      );
       await prepareRecordingStartupFailure(page, browserName, scenario.failure);
 
       let recordingPosts = 0;
@@ -508,10 +512,18 @@ test.describe("recording and transcription", () => {
   test("warns about low browser storage without blocking audio or video uploads", { tag: "@cross-browser" }, async ({ page }) => {
     await registerAccount(page, newTestAccount("low-backup-storage"));
     await page.addInitScript(() => {
-      Object.defineProperty(navigator.storage, "estimate", {
-        configurable: true,
-        value: async () => ({ usage: 950, quota: 1000 }),
-      });
+      const estimate = async () => ({ usage: 950, quota: 1000 });
+      if (navigator.storage) {
+        Object.defineProperty(navigator.storage, "estimate", {
+          configurable: true,
+          value: estimate,
+        });
+      } else {
+        Object.defineProperty(navigator, "storage", {
+          configurable: true,
+          value: { estimate },
+        });
+      }
     });
     await page.route("**/api/auth/user", async route => {
       const response = await route.fetch();
@@ -629,7 +641,11 @@ test.describe("recording and transcription", () => {
     await expect(page.locator('[data-testid^="pending-backup-"]')).toHaveCount(0);
   });
 
-  test("keeps a captured camera video available in Timeline when its upload fails", { tag: "@cross-browser" }, async ({ page }) => {
+  test("keeps a captured camera video available in Timeline when its upload fails", { tag: "@cross-browser" }, async ({ page, browserName }) => {
+    test.skip(
+      browserName === "webkit" && process.platform === "linux",
+      "Playwright Linux WebKit omits window.MediaRecorder; live capture is covered in Chromium, Firefox, and real Safari",
+    );
     await page.setViewportSize({ width: 375, height: 812 });
     await prepareVideoRecordingInput(page);
     await page.route("**/api/auth/user", async route => {
@@ -771,6 +787,10 @@ test.describe("recording and transcription", () => {
   });
 
   test("downloads original microphone and camera media when backup and upload fail", { tag: "@cross-browser" }, async ({ page, browserName }) => {
+    test.skip(
+      browserName === "webkit" && process.platform === "linux",
+      "Playwright Linux WebKit omits window.MediaRecorder; live capture is covered in Chromium, Firefox, and real Safari",
+    );
     await prepareRecordingInput(page, browserName);
     await prepareVideoRecordingInput(page);
     await page.addInitScript(() => {
@@ -1506,12 +1526,20 @@ test.describe("recording and transcription", () => {
   test("continues with local backup when the browser cannot estimate storage", { tag: "@cross-browser" }, async ({ page }) => {
     await registerAccount(page, newTestAccount("unknown-backup-storage"));
     await page.addInitScript(() => {
-      Object.defineProperty(navigator.storage, "estimate", {
-        configurable: true,
-        value: async () => {
-          throw new Error("Storage estimate is unavailable");
-        },
-      });
+      const estimate = async () => {
+        throw new Error("Storage estimate is unavailable");
+      };
+      if (navigator.storage) {
+        Object.defineProperty(navigator.storage, "estimate", {
+          configurable: true,
+          value: estimate,
+        });
+      } else {
+        Object.defineProperty(navigator, "storage", {
+          configurable: true,
+          value: { estimate },
+        });
+      }
     });
     await page.route("**/api/recordings", async route => {
       if (route.request().method() === "POST") {
@@ -1589,33 +1617,41 @@ test.describe("recording and transcription", () => {
       await registerAccount(page, newTestAccount(`invalid-storage-${estimateCase.key}`));
       await page.addInitScript(() => {
         (window as any).__storageEstimateCase = "low";
-        Object.defineProperty(navigator.storage, "estimate", {
-          configurable: true,
-          value: async () => {
-            const estimateCase = (window as any).__storageEstimateCase;
-            if (estimateCase === "low") return { usage: 950, quota: 1000 };
-            switch (estimateCase) {
-              case "missing-fields":
-                return {};
-              case "missing-usage":
-                return { quota: 1000 };
-              case "missing-quota":
-                return { usage: 0 };
-              case "undefined-estimate":
-                return undefined;
-              case "non-finite-usage":
-                return { usage: Number.NaN, quota: 1000 };
-              case "non-finite-quota":
-                return { usage: 0, quota: Number.POSITIVE_INFINITY };
-              case "negative-usage":
-                return { usage: -1, quota: 1000 };
-              case "zero-quota":
-                return { usage: 0, quota: 0 };
-              default:
-                throw new Error(`Unexpected storage estimate case: ${estimateCase}`);
-            }
-          },
-        });
+        const estimate = async () => {
+          const estimateCase = (window as any).__storageEstimateCase;
+          if (estimateCase === "low") return { usage: 950, quota: 1000 };
+          switch (estimateCase) {
+            case "missing-fields":
+              return {};
+            case "missing-usage":
+              return { quota: 1000 };
+            case "missing-quota":
+              return { usage: 0 };
+            case "undefined-estimate":
+              return undefined;
+            case "non-finite-usage":
+              return { usage: Number.NaN, quota: 1000 };
+            case "non-finite-quota":
+              return { usage: 0, quota: Number.POSITIVE_INFINITY };
+            case "negative-usage":
+              return { usage: -1, quota: 1000 };
+            case "zero-quota":
+              return { usage: 0, quota: 0 };
+            default:
+              throw new Error(`Unexpected storage estimate case: ${estimateCase}`);
+          }
+        };
+        if (navigator.storage) {
+          Object.defineProperty(navigator.storage, "estimate", {
+            configurable: true,
+            value: estimate,
+          });
+        } else {
+          Object.defineProperty(navigator, "storage", {
+            configurable: true,
+            value: { estimate },
+          });
+        }
       });
 
       let uploadAttempts = 0;
@@ -1660,6 +1696,16 @@ test.describe("recording and transcription", () => {
     await page.evaluate(async ({ ownerId }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("hearmeout_backup", 1);
+        request.onupgradeneeded = () => {
+          const upgraded = request.result;
+          if (!upgraded.objectStoreNames.contains("recordings")) {
+            const store = upgraded.createObjectStore("recordings", { keyPath: "id" });
+            store.createIndex("serverId", "serverId", { unique: false });
+            store.createIndex("createdAt", "createdAt", { unique: false });
+            store.createIndex("type", "type", { unique: false });
+            store.createIndex("synced", "synced", { unique: false });
+          }
+        };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
@@ -2410,6 +2456,10 @@ test.describe("recording and transcription", () => {
   test(nonWebm
     ? "records with a supported non-WebM format and preserves it through backup and export"
     : "records with the microphone, uploads on stop, and displays the processed memory", { tag: "@cross-browser" }, async ({ page, browserName }) => {
+    test.skip(
+      browserName === "webkit" && process.platform === "linux",
+      "Playwright Linux WebKit omits window.MediaRecorder; live capture is covered in Chromium, Firefox, and real Safari",
+    );
     await prepareRecordingInput(page, browserName);
     if (nonWebm) {
       // Change only advertised capabilities; the actual recorder and its

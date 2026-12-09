@@ -40,13 +40,13 @@ export const test = base.extend({
 
     try {
       await use(activeContext);
+      expect(pageErrors, "The app must not crash during the tested journey").toEqual([]);
     } finally {
       if (webkitUserDataDir) {
         await activeContext.close();
         rmSync(webkitUserDataDir, { recursive: true, force: true });
       }
     }
-    expect(pageErrors, "The app must not crash during the tested journey").toEqual([]);
   },
   page: async ({ context, browserName }, use) => {
     const page = browserName === "webkit"

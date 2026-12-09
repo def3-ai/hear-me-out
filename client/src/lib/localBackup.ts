@@ -289,6 +289,29 @@ export async function saveLocalBackup(
   }
 }
 
+async function readBlobCopyForUpdate(
+  db: IDBDatabase,
+  id: string,
+  ownerId: string,
+): Promise<Blob | null> {
+  const existing = await new Promise<unknown>((resolve, reject) => {
+    const tx = db.transaction(RECORDINGS_STORE, "readonly");
+    const request = tx.objectStore(RECORDINGS_STORE).get(id);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  if (
+    !isBackupRecord(existing) ||
+    existing.ownerId !== ownerId ||
+    !(existing.blob instanceof Blob)
+  ) {
+    return null;
+  }
+  // WebKit's SQLite IndexedDB can unlink a blob's backing file when an existing
+  // record is re-put with the same IndexedDB-backed Blob reference.
+  return new Blob([await existing.blob.arrayBuffer()], { type: existing.blob.type });
+}
+
 export async function updateLocalBackupServerId(
   localId: string,
   ownerId: string,
@@ -296,6 +319,7 @@ export async function updateLocalBackupServerId(
 ): Promise<void> {
   const db = await openDB();
   requireWritableDatabase(db);
+  const blobCopy = await readBlobCopyForUpdate(db, localId, ownerId);
   
   return new Promise((resolve, reject) => {
     const tx = db.transaction(RECORDINGS_STORE, "readwrite");
@@ -307,6 +331,7 @@ export async function updateLocalBackupServerId(
       if (recording?.ownerId === ownerId) {
         recording.serverId = serverId;
         recording.synced = true;
+        if (blobCopy) recording.blob = blobCopy;
         const putRequest = store.put(recording);
         putRequest.onsuccess = () => {
           notifyLocalBackupsChanged();
@@ -484,6 +509,7 @@ export async function getLocalBackupStorageStatus(
 export async function discardLocalBackup(id: string, ownerId: string): Promise<number | null> {
   const db = await openDB();
   requireWritableDatabase(db);
+  const blobCopy = await readBlobCopyForUpdate(db, id, ownerId);
   
   return new Promise((resolve, reject) => {
     const tx = db.transaction(RECORDINGS_STORE, "readwrite");
@@ -511,6 +537,7 @@ export async function discardLocalBackup(id: string, ownerId: string): Promise<n
 
       discardedAt = Date.now();
       recording.discardedAt = discardedAt;
+      if (blobCopy) recording.blob = blobCopy;
       const putRequest = store.put(recording);
       putRequest.onerror = () => fail(putRequest.error);
     };
@@ -620,13 +647,26 @@ async function getSafeDownloadFilename(
   return `${baseName}.${extension}`;
 }
 
+const DETECTED_DOWNLOAD_MIME_TYPES: Record<string, string> = {
+  ogv: "video/ogg",
+  ogg: "audio/ogg",
+};
+
 export async function downloadBlob(
   blob: Blob,
   title: string,
   fallbackType: "audio" | "video" | "bin",
 ): Promise<void> {
   const filename = await getSafeDownloadFilename(blob, title, fallbackType);
-  downloadBlobWithFilename(blob, filename);
+  let downloadableBlob = blob;
+  if (!blob.type) {
+    const detectedExtension = await detectMediaExtension(blob, fallbackType);
+    const detectedMimeType = detectedExtension ? DETECTED_DOWNLOAD_MIME_TYPES[detectedExtension] : undefined;
+    if (detectedMimeType) {
+      downloadableBlob = new Blob([blob], { type: detectedMimeType });
+    }
+  }
+  downloadBlobWithFilename(downloadableBlob, filename);
 }
 
 function downloadBlobWithFilename(blob: Blob, filename: string): void {
@@ -761,6 +801,7 @@ export function formatBytes(bytes: number): string {
 export async function restoreDiscardedLocalBackup(id: string, ownerId: string): Promise<boolean> {
   const db = await openDB();
   requireWritableDatabase(db);
+  const blobCopy = await readBlobCopyForUpdate(db, id, ownerId);
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction(RECORDINGS_STORE, "readwrite");
@@ -791,6 +832,7 @@ export async function restoreDiscardedLocalBackup(id: string, ownerId: string): 
       }
 
       delete recording.discardedAt;
+      if (blobCopy) recording.blob = blobCopy;
       restoreRequested = true;
       const putRequest = store.put(recording);
       putRequest.onerror = () => fail(putRequest.error);

@@ -310,6 +310,16 @@ for (const transport of [
     await recordingTab.evaluate(async (ownerId) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("hearmeout_backup", 1);
+        request.onupgradeneeded = () => {
+          const upgraded = request.result;
+          if (!upgraded.objectStoreNames.contains("recordings")) {
+            const store = upgraded.createObjectStore("recordings", { keyPath: "id" });
+            store.createIndex("serverId", "serverId", { unique: false });
+            store.createIndex("createdAt", "createdAt", { unique: false });
+            store.createIndex("type", "type", { unique: false });
+            store.createIndex("synced", "synced", { unique: false });
+          }
+        };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
@@ -363,12 +373,22 @@ for (const transport of [
           request.onsuccess = () => resolve(request.result);
           request.onerror = () => reject(request.error);
         });
+        const existing = await new Promise<any>((resolve, reject) => {
+          const request = db.transaction("recordings", "readonly").objectStore("recordings").get("damaged_cross_tab_one");
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const preservedBlob =
+          existing?.blob instanceof Blob && (mutation === "damage-date" || mutation === "repair-date")
+            ? new Blob([await existing.blob.arrayBuffer()], { type: existing.blob.type })
+            : undefined;
         await new Promise<void>((resolve, reject) => {
           const transaction = db.transaction("recordings", "readwrite");
           const store = transaction.objectStore("recordings");
           const request = store.get("damaged_cross_tab_one");
           request.onsuccess = () => {
             const record = request.result;
+            if (preservedBlob) record.blob = preservedBlob;
             if (mutation === "damage-date") record.createdAt = "not-a-date";
             if (mutation === "empty-media") record.blob = new Blob([]);
             if (mutation === "non-blob-media") record.blob = "not-a-blob";
