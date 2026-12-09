@@ -1039,7 +1039,7 @@ test.describe("recording and transcription", () => {
     expect(await readFile((await download.path())!)).toEqual(originalBytes);
   });
 
-  test("downloads an imported video original when IndexedDB cannot open", async ({ page }) => {
+  test("downloads an imported video original when IndexedDB cannot open", { tag: "@cross-browser" }, async ({ page }) => {
     await page.addInitScript(() => {
       const originalOpen = IDBFactory.prototype.open;
       const probe = window as Window & { __failedLocalBackupOpenAttempts?: number };
