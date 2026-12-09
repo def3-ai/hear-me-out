@@ -322,7 +322,7 @@ test.describe("sharing and Spaces", () => {
   test("retries guest status after a temporary failure without uploading again", { tag: "@cross-browser" }, async ({ page, browser, browserName }) => {
     await registerAccount(page, newTestAccount("guest-processing-status-retry"));
     const { space, invite } = await createSpaceAndInvite(page);
-    const guestPage = await browser.newPage({ permissions: ["microphone"] });
+    const guestPage = await browser.newPage();
     await prepareRecordingInput(guestPage, browserName);
     await joinAsGuest(guestPage, space.id, invite.token);
 
@@ -390,31 +390,31 @@ test.describe("sharing and Spaces", () => {
     await registerAccount(page, newTestAccount("guest-processing-status-dropped"));
     const { space, invite } = await createSpaceAndInvite(page);
 
-    let guestContext: BrowserContext;
-    let guestPage: Page;
+    let guestContext: BrowserContext | null = null;
     let webkitGuestUserDataDir: string | null = null;
-    if (browserName === "webkit") {
-      // Ephemeral WebKit contexts reject storing Blobs in IndexedDB; use a fresh disposable persistent profile.
-      webkitGuestUserDataDir = mkdtempSync(path.join(os.tmpdir(), "hearmeout-guest-webkit-"));
-      guestContext = await playwright.webkit.launchPersistentContext(webkitGuestUserDataDir, {
-        baseURL,
-        viewport,
-        userAgent,
-        serviceWorkers,
-      });
-      guestPage = guestContext.pages()[0] ?? await guestContext.newPage();
-    } else {
-      guestContext = await browser.newContext();
-      guestPage = await guestContext.newPage();
-    }
-
-    await guestContext.route("**/*", async route => {
-      const host = new URL(route.request().url()).hostname;
-      if (host === "127.0.0.1" || host === "localhost") await route.continue();
-      else await route.abort("blockedbyclient");
-    });
-
     try {
+      let guestPage: Page;
+      if (browserName === "webkit") {
+        // Ephemeral WebKit contexts reject storing Blobs in IndexedDB; use a fresh disposable persistent profile.
+        webkitGuestUserDataDir = mkdtempSync(path.join(os.tmpdir(), "hearmeout-guest-webkit-"));
+        guestContext = await playwright.webkit.launchPersistentContext(webkitGuestUserDataDir, {
+          baseURL,
+          viewport,
+          userAgent,
+          serviceWorkers,
+        });
+        guestPage = guestContext.pages()[0] ?? await guestContext.newPage();
+      } else {
+        guestContext = await browser.newContext();
+        guestPage = await guestContext.newPage();
+      }
+
+      await guestContext.route("**/*", async route => {
+        const host = new URL(route.request().url()).hostname;
+        if (host === "127.0.0.1" || host === "localhost") await route.continue();
+        else await route.abort("blockedbyclient");
+      });
+
       await prepareRecordingInput(guestPage, browserName);
       await joinAsGuest(guestPage, space.id, invite.token);
 
@@ -480,7 +480,9 @@ test.describe("sharing and Spaces", () => {
       expect(uploadCount).toBe(1);
       expect(submittedId).toMatch(/^[0-9a-f-]{36}$/i);
     } finally {
-      await guestContext.close();
+      if (guestContext) {
+        await guestContext.close();
+      }
       if (webkitGuestUserDataDir) {
         rmSync(webkitGuestUserDataDir, { recursive: true, force: true });
       }
