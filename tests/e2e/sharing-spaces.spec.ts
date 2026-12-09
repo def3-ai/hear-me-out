@@ -334,10 +334,11 @@ test.describe("sharing and Spaces", () => {
     await guestPage.close();
   });
 
-  test("retries guest status after a dropped request without uploading again", async ({ page, browser }) => {
+  test("retries guest status after a dropped request without uploading again", { tag: "@cross-browser" }, async ({ page, browser, browserName }) => {
     await registerAccount(page, newTestAccount("guest-processing-status-dropped"));
     const { space, invite } = await createSpaceAndInvite(page);
-    const guestPage = await browser.newPage({ permissions: ["microphone"] });
+    const guestPage = await browser.newPage();
+    await prepareRecordingInput(guestPage, browserName);
     await joinAsGuest(guestPage, space.id, invite.token);
 
     let uploadCount = 0;
