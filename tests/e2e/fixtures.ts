@@ -1,22 +1,58 @@
-import { expect, test as base, type Page } from "@playwright/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
 
 export { expect };
 export const test = base.extend({
-  context: async ({ context }, use) => {
+  context: async ({ context, browserName, playwright, baseURL, viewport, userAgent, serviceWorkers }, use) => {
     const pageErrors: string[] = [];
-    context.on("page", page => page.on("pageerror", error => pageErrors.push(error.message)));
-    await context.setExtraHTTPHeaders({
+    let activeContext: BrowserContext = context;
+    let webkitUserDataDir: string | null = null;
+
+    if (browserName === "webkit") {
+      // Playwright's default ephemeral WebKit context uses an in-memory IndexedDB that
+      // rejects storing Blobs ("Error preparing Blob/File data to be stored in object store").
+      // A fresh disposable persistent profile per test uses WebKit's real SQLite IndexedDB
+      // while keeping every test isolated.
+      webkitUserDataDir = mkdtempSync(path.join(os.tmpdir(), "hearmeout-webkit-"));
+      activeContext = await playwright.webkit.launchPersistentContext(webkitUserDataDir, {
+        baseURL,
+        viewport,
+        userAgent,
+        serviceWorkers,
+      });
+    }
+
+    const trackPage = (page: Page) => page.on("pageerror", error => pageErrors.push(error.message));
+    for (const existingPage of activeContext.pages()) trackPage(existingPage);
+    activeContext.on("page", trackPage);
+    await activeContext.setExtraHTTPHeaders({
       "x-forwarded-for": `10.200.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`,
     });
     // No third-party browser requests. Individual tests can install deterministic
     // SDK responses later (Playwright evaluates the newest handler first).
-    await context.route("**/*", async route => {
+    await activeContext.route("**/*", async route => {
       const host = new URL(route.request().url()).hostname;
       if (host === "127.0.0.1" || host === "localhost") await route.continue();
       else await route.abort("blockedbyclient");
     });
-    await use(context);
+
+    try {
+      await use(activeContext);
+    } finally {
+      if (webkitUserDataDir) {
+        await activeContext.close();
+        rmSync(webkitUserDataDir, { recursive: true, force: true });
+      }
+    }
     expect(pageErrors, "The app must not crash during the tested journey").toEqual([]);
+  },
+  page: async ({ context, browserName }, use) => {
+    const page = browserName === "webkit"
+      ? (context.pages()[0] ?? await context.newPage())
+      : await context.newPage();
+    await use(page);
   },
 });
 
