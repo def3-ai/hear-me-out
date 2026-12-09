@@ -14,11 +14,21 @@ on:
         required: false
         type: boolean
         default: false
+      cross_browser_project:
+        description: "Optional Playwright project filter for cross-browser-critical (e.g. webkit or firefox)"
+        required: false
+        type: string
+        default: ""
+      cross_browser_grep:
+        description: "Optional Playwright test title grep filter for cross-browser-critical"
+        required: false
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
   browser-integration:
-    if: github.event_name != 'workflow_dispatch' || (inputs.measure_browser_cache != true && inputs.check_concurrent_browser_cache != true)
+    if: github.event_name != 'workflow_dispatch' || (inputs.measure_browser_cache != true && inputs.check_concurrent_browser_cache != true && inputs.cross_browser_project == '' && inputs.cross_browser_grep == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -77,7 +87,25 @@ jobs:
           NODE
       - run: npm ci
       - run: npx playwright install --with-deps firefox webkit
-      - run: npm run test:release:cross-browser
+      - name: Run cross-browser release tests
+        env:
+          CROSS_BROWSER_PROJECT: ${{ inputs.cross_browser_project }}
+          CROSS_BROWSER_GREP: ${{ inputs.cross_browser_grep }}
+        run: |
+          ARGS=()
+          if [ -n "$CROSS_BROWSER_PROJECT" ]; then
+            ARGS+=(--project "$CROSS_BROWSER_PROJECT")
+          fi
+          if [ -n "$CROSS_BROWSER_GREP" ]; then
+            ARGS+=(--grep "$CROSS_BROWSER_GREP")
+          fi
+          if [ "${#ARGS[@]}" -gt 0 ]; then
+            npm run test:e2e:check
+            npm run test:e2e:install-cross-browser
+            npx playwright test --config=playwright.cross-browser.config.ts "${ARGS[@]}"
+          else
+            npm run test:release:cross-browser
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
