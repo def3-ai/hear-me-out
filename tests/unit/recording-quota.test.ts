@@ -29,6 +29,13 @@ test("calendar-month windows account for daylight-saving transitions", () => {
   assert.equal((sydneyApril.end.getTime() - sydneyApril.start.getTime()) / 3_600_000, 721);
 });
 
+test("a DST month boundary keeps its local reset instant after UTC enters the next month", () => {
+  const newYorkMarch = getCalendarMonthWindow(new Date("2025-04-01T03:30:00.000Z"), "America/New_York");
+  assert.equal(newYorkMarch.start.toISOString(), "2025-03-01T05:00:00.000Z");
+  assert.equal(newYorkMarch.end.toISOString(), "2025-04-01T04:00:00.000Z");
+  assert.equal((newYorkMarch.end.getTime() - newYorkMarch.start.getTime()) / 3_600_000, 743);
+});
+
 test("free usage stops at five while Premium remains unlimited", () => {
   const base = {
     timeZone: "UTC",

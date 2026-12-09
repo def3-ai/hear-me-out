@@ -7,7 +7,7 @@ import { Home as HomeIcon, Mic, Clock, Briefcase, User, LogOut, FolderOpen, Brai
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
 import { BrandProvider, useBrand } from "@/lib/brand-context";
-import defaultLogo from "@assets/logo-transparent.png";
+import defaultLogo from "./assets/logo-transparent.png";
 import { useState, useEffect } from "react";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import ShortcutHelpDialog from "@/components/ShortcutHelpDialog";

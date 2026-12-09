@@ -36,6 +36,7 @@ const onboarding = new Set<string>();
 const logs: Row[] = [];
 let nextId = 1;
 const quotaLocks = new Map<string, Promise<void>>();
+const recordingQuotaTimeOverrides = new Map<string, Date>();
 let recordingUsageBarrier: {
   ownerId: string;
   participants: number;
@@ -99,10 +100,15 @@ async function withQuotaLock<T>(ownerId: string, action: () => Promise<T>): Prom
   }
 }
 
-function recordingUsage(ownerId: string, now = new Date()) {
+export function setRecordingQuotaTime(ownerId: string, now?: Date) {
+  if (now) recordingQuotaTimeOverrides.set(ownerId, new Date(now));
+  else recordingQuotaTimeOverrides.delete(ownerId);
+}
+
+function recordingUsage(ownerId: string, now?: Date) {
   const account = users.get(ownerId);
   const timeZone = isValidTimeZone(account?.timeZone) ? account.timeZone : DEFAULT_RECORDING_TIME_ZONE;
-  const window = getCalendarMonthWindow(now, timeZone);
+  const window = getCalendarMonthWindow(now ?? recordingQuotaTimeOverrides.get(ownerId) ?? new Date(), timeZone);
   const ownedSpaceIds = new Set(values(spaces).filter(space => space.ownerId === ownerId).map(space => space.id));
   const used = values(recordings).filter(recording =>
     recording.createdAt >= window.start &&
@@ -199,7 +205,7 @@ const methods = {
     subscriptions.set(data.userId, row);
     return row;
   },
-  async getRecordingUsage(userId: string, now = new Date()) {
+  async getRecordingUsage(userId: string, now?: Date) {
     const usage = recordingUsage(userId, now);
     await waitAtRecordingUsageBarrier(userId);
     return usage;

@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, Mail, Lock, User, ArrowLeft, CheckCircle, Shield } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
-import defaultLogo from "@assets/logo-transparent.png";
+import defaultLogo from "../assets/logo-transparent.png";
 import { PublicFooter, PublicHeader } from "@/components/PublicChrome";
 
 type AuthMode = "login" | "register" | "forgot" | "reset" | "totp";

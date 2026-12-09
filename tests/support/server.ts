@@ -8,7 +8,14 @@ import { setupAuth } from "../../server/replit_integrations/auth";
 import { registerRoutes } from "../../server/routes";
 import { getRecordingMediaTestStats } from "./recording-media";
 import { installTestCheckout } from "./stripe";
-import { armRecordingUsageBarrier, getTestBranding, seedAdmin, seedTestBranding, storage as testStorage } from "./storage";
+import {
+  armRecordingUsageBarrier,
+  getTestBranding,
+  seedAdmin,
+  seedTestBranding,
+  setRecordingQuotaTime,
+  storage as testStorage,
+} from "./storage";
 
 await seedAdmin();
 const app = express();
@@ -34,6 +41,24 @@ app.put("/__test/recordings/:id/created-at", async (req, res) => {
   }
   const recording = await testStorage.updateRecording(recordingId, { createdAt });
   if (!recording) return res.status(404).json({ message: "Recording not found" });
+  return res.sendStatus(204);
+});
+app.put("/__test/recording-quota-time", (req, res) => {
+  const ownerId = req.body?.ownerId;
+  const nowValue = req.body?.now;
+  const now = typeof nowValue === "string" ? new Date(nowValue) : null;
+  if (typeof ownerId !== "string" || !ownerId || !now || !Number.isFinite(now.getTime())) {
+    return res.status(400).json({ message: "A quota owner and valid test time are required" });
+  }
+  setRecordingQuotaTime(ownerId, now);
+  return res.sendStatus(204);
+});
+app.delete("/__test/recording-quota-time", (req, res) => {
+  const ownerId = req.body?.ownerId;
+  if (typeof ownerId !== "string" || !ownerId) {
+    return res.status(400).json({ message: "A quota owner is required" });
+  }
+  setRecordingQuotaTime(ownerId);
   return res.sendStatus(204);
 });
 app.get("/__test/recording-media-stats", (_req, res) => res.json(getRecordingMediaTestStats()));
@@ -62,7 +87,6 @@ const vite = await createViteServer({
   configFile: false, root: path.join(root, "client"), plugins: [react()],
   resolve: { alias: {
     "@": path.join(root, "client/src"), "@shared": path.join(root, "shared"),
-    "@assets": path.join(root, "attached_assets"),
   } },
   server: { middlewareMode: true, allowedHosts: true, hmr: false },
   appType: "custom",

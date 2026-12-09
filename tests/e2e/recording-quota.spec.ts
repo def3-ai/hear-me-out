@@ -69,6 +69,22 @@ async function setRecordingCreatedAt(
   expect(response.status(), await response.text()).toBe(204);
 }
 
+async function setRecordingQuotaTime(
+  page: Parameters<typeof registerAccount>[0],
+  ownerId: string,
+  now: Date,
+) {
+  const response = await page.request.put("/__test/recording-quota-time", {
+    data: { ownerId, now: now.toISOString() },
+  });
+  expect(response.status(), await response.text()).toBe(204);
+}
+
+async function clearRecordingQuotaTime(page: Parameters<typeof registerAccount>[0], ownerId: string) {
+  const response = await page.request.delete("/__test/recording-quota-time", { data: { ownerId } });
+  expect(response.status(), await response.text()).toBe(204);
+}
+
 async function createGuestSpaceContribution(
   page: Parameters<typeof registerAccount>[0],
   spaceId: number,
@@ -462,6 +478,123 @@ test("Space quota uses the owner's month boundary for owner, member, and guest r
     dateStyle: "long",
   }).format(resetAt));
 
+  await guest.close();
+  await member.close();
+});
+
+test("Space quota uses the owner's DST month boundary and reset instant", async ({ page, browser }) => {
+  const ownerTimeZone = "America/New_York";
+  const memberTimeZone = "Pacific/Kiritimati";
+  const quotaNow = new Date("2025-04-01T03:30:00.000Z");
+  const previousOwnerMonth = new Date("2025-03-01T04:30:00.000Z");
+  const currentOwnerMonth = new Date("2025-04-01T03:30:00.000Z");
+  const afterOwnerReset = new Date("2025-04-01T04:30:00.000Z");
+  const resetAt = new Date("2025-04-01T04:00:00.000Z");
+  const localMonthKey = (date: Date, timeZone: string) => new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+  }).format(date);
+
+  expect(localMonthKey(quotaNow, ownerTimeZone)).toBe("03/2025");
+  expect(localMonthKey(quotaNow, "UTC")).toBe("04/2025");
+  expect(localMonthKey(previousOwnerMonth, ownerTimeZone)).toBe("02/2025");
+  expect(localMonthKey(currentOwnerMonth, ownerTimeZone)).toBe("03/2025");
+  expect(localMonthKey(afterOwnerReset, ownerTimeZone)).toBe("04/2025");
+  expect(resetAt.toISOString()).toBe("2025-04-01T04:00:00.000Z");
+
+  await registerAccount(page, newTestAccount("quota-space-dst-owner"));
+  const ownerId = await page.request.get("/api/auth/user").then(response => response.json()).then(user => user.id);
+  const ownerTimezoneResponse = await page.request.put("/api/account/time-zone", {
+    data: { timeZone: ownerTimeZone },
+  });
+  expect(ownerTimezoneResponse.status(), await ownerTimezoneResponse.text()).toBe(200);
+  const { space } = await createSpaceAndInvite(page);
+
+  const memberInvite = await page.request.post(`/api/spaces/${space.id}/invites`, {
+    data: { role: "contributor", daysValid: 1, guestName: "DST Boundary Member" },
+  }).then(response => response.json());
+  const member = await browser.newPage();
+  await registerAccount(member, newTestAccount("quota-space-dst-member"));
+  const memberTimezoneResponse = await member.request.put("/api/account/time-zone", {
+    data: { timeZone: memberTimeZone },
+  });
+  expect(memberTimezoneResponse.status(), await memberTimezoneResponse.text()).toBe(200);
+  expect((await member.request.post(`/api/invite/${memberInvite.token}/join`)).status()).toBe(200);
+
+  const guestInvite = await page.request.post(`/api/spaces/${space.id}/invites`, {
+    data: { role: "contributor", daysValid: 1, guestName: "DST Boundary Guest" },
+  }).then(response => response.json());
+  const guest = await browser.newPage();
+  const guestSession = await guest.request.post(`/api/invite/${guestInvite.token}/guest-session`, {
+    data: { guestName: "DST Boundary Guest" },
+  });
+  expect(guestSession.status(), await guestSession.text()).toBe(200);
+
+  await setRecordingQuotaTime(page, ownerId, quotaNow);
+  const excludedOwnerRecording = await createSpaceContribution(page, space.id, "DST owner before local month");
+  await setRecordingCreatedAt(page, excludedOwnerRecording.id, previousOwnerMonth);
+  const excludedMemberRecording = await createSpaceContribution(member, space.id, "DST member before local month");
+  await setRecordingCreatedAt(page, excludedMemberRecording.id, previousOwnerMonth);
+  const excludedGuestRecording = await createGuestSpaceContribution(guest, space.id, "DST guest before local month");
+  await setRecordingCreatedAt(page, excludedGuestRecording.id, previousOwnerMonth);
+
+  const afterResetRecording = await createSpaceContribution(page, space.id, "DST owner after local reset");
+  await setRecordingCreatedAt(page, afterResetRecording.id, afterOwnerReset);
+
+  const ownerRecordings = await Promise.all([
+    createSpaceContribution(page, space.id, "DST owner recording one"),
+    createSpaceContribution(page, space.id, "DST owner recording two"),
+  ]);
+  const memberRecordings = await Promise.all([
+    createSpaceContribution(member, space.id, "DST member recording one"),
+    createSpaceContribution(member, space.id, "DST member recording two"),
+  ]);
+  for (const recording of [...ownerRecordings, ...memberRecordings]) {
+    await setRecordingCreatedAt(page, recording.id, currentOwnerMonth);
+  }
+  const guestRecording = await createGuestSpaceContribution(guest, space.id, "DST guest recording in local month");
+  await setRecordingCreatedAt(page, guestRecording.id, currentOwnerMonth);
+
+  const expectedUsage = {
+    used: 5,
+    limit: 5,
+    remaining: 0,
+    canRecord: false,
+    timeZone: ownerTimeZone,
+    resetAt: resetAt.toISOString(),
+    quotaOwner: "space",
+    canUpgrade: true,
+  };
+  const ownerUsageResponse = await page.request.get(`/api/recording-usage?spaceId=${space.id}`);
+  expect(ownerUsageResponse.status()).toBe(200);
+  expect(await ownerUsageResponse.json()).toMatchObject(expectedUsage);
+  const memberUsageResponse = await member.request.get(`/api/recording-usage?spaceId=${space.id}`);
+  expect(memberUsageResponse.status()).toBe(200);
+  expect(await memberUsageResponse.json()).toMatchObject({ ...expectedUsage, canUpgrade: false });
+
+  const rejectedGuestRecording = await guest.request.post(`/api/spaces/${space.id}/guest-recording`, {
+    data: {
+      audioData: Buffer.from("dst-guest-recording-over-limit").toString("base64"),
+      title: "DST guest recording over limit",
+      submissionId: randomUUID(),
+    },
+  });
+  expect(rejectedGuestRecording.status()).toBe(429);
+  const guestLimit = await rejectedGuestRecording.json();
+  expect(guestLimit).toMatchObject({
+    code: "FREE_RECORDING_LIMIT_REACHED",
+    used: 5,
+    limit: 5,
+    resetAt: resetAt.toISOString(),
+  });
+  expect(guestLimit.message).toContain("Space owner");
+  expect(guestLimit.message).toContain(new Intl.DateTimeFormat("en-US", {
+    timeZone: ownerTimeZone,
+    dateStyle: "long",
+  }).format(resetAt));
+
+  await clearRecordingQuotaTime(page, ownerId);
   await guest.close();
   await member.close();
 });

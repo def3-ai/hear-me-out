@@ -2,7 +2,7 @@ import { Link } from "wouter";
 import { ArrowRight } from "lucide-react";
 import { useBrand } from "@/lib/brand-context";
 import { useAuth } from "@/hooks/use-auth";
-import defaultLogo from "@assets/logo-transparent.png";
+import defaultLogo from "../assets/logo-transparent.png";
 import { Button } from "@/components/ui/button";
 
 type PublicHeaderProps = {

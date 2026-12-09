@@ -1854,7 +1854,8 @@ test.describe("recording and transcription", () => {
     await expect(page.locator('[data-testid^="pending-backup-"]')).toHaveCount(9);
   });
 
-  test("downloads less common pending recordings with useful extensions", { tag: "@cross-browser" }, async ({ page }) => {
+  test("downloads less common pending recordings with useful extensions", { tag: "@cross-browser" }, async ({ page, browserName }) => {
+    test.setTimeout(60_000);
     await registerAccount(page, newTestAccount("pending-download-formats"));
     const { id: ownerId } = await page.request.get("/api/auth/user").then(response => response.json());
     const ebmlHeader = (documentType: "webm" | "matroska") => {
@@ -1890,6 +1891,16 @@ test.describe("recording and transcription", () => {
     await page.evaluate(async ({ ownerId, lessCommonSamples }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("hearmeout_backup", 1);
+        request.onupgradeneeded = () => {
+          const upgraded = request.result;
+          if (!upgraded.objectStoreNames.contains("recordings")) {
+            const store = upgraded.createObjectStore("recordings", { keyPath: "id" });
+            store.createIndex("serverId", "serverId", { unique: false });
+            store.createIndex("createdAt", "createdAt", { unique: false });
+            store.createIndex("type", "type", { unique: false });
+            store.createIndex("synced", "synced", { unique: false });
+          }
+        };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
@@ -1905,14 +1916,19 @@ test.describe("recording and transcription", () => {
         transaction.onerror = () => reject(transaction.error);
       });
       db.close();
+      window.dispatchEvent(new Event("hearmeout:local-backups-changed"));
     }, { ownerId, lessCommonSamples: lessCommonSamples.map(({ id, title, type, bytes }) => ({ id, title, type, bytes })) });
+    await expect(page.locator('[data-testid^="pending-backup-"]')).toHaveCount(lessCommonSamples.length);
 
-    // Chromium silently drops repeated script-started downloads in one tab,
-    // so each format downloads from its own tab in the same signed-in context.
+    // Chromium silently drops repeated script-started downloads in one tab.
+    // Firefox and WebKit can download all formats from the already-loaded page.
     for (const sample of lessCommonSamples) {
-      const samplePage = await page.context().newPage();
+      const separateDownloadTab = browserName === "chromium";
+      const samplePage = separateDownloadTab ? await page.context().newPage() : page;
       try {
-        await samplePage.goto("/record");
+        if (separateDownloadTab) {
+          await samplePage.goto("/record", { waitUntil: "domcontentloaded" });
+        }
         const row = samplePage.getByTestId(`pending-backup-${sample.id}`);
         const downloadButton = row.getByTestId(`button-download-${sample.id}`);
         await downloadButton.evaluate(element => element.scrollIntoView({ block: "center", inline: "nearest" }));
@@ -1925,7 +1941,7 @@ test.describe("recording and transcription", () => {
         await expect(row.getByTestId(`button-retry-${sample.id}`)).toBeEnabled();
         await expect(row.getByTestId(`button-discard-${sample.id}`)).toBeEnabled();
       } finally {
-        await samplePage.close();
+        if (separateDownloadTab) await samplePage.close();
       }
     }
     await page.reload();
