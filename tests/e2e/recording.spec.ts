@@ -1939,6 +1939,16 @@ test.describe("recording and transcription", () => {
     await page.evaluate(async (ownerId) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("hearmeout_backup", 1);
+        request.onupgradeneeded = () => {
+          const upgraded = request.result;
+          if (!upgraded.objectStoreNames.contains("recordings")) {
+            const store = upgraded.createObjectStore("recordings", { keyPath: "id" });
+            store.createIndex("serverId", "serverId", { unique: false });
+            store.createIndex("createdAt", "createdAt", { unique: false });
+            store.createIndex("type", "type", { unique: false });
+            store.createIndex("synced", "synced", { unique: false });
+          }
+        };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
