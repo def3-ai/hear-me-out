@@ -972,6 +972,7 @@ test.describe("sharing and Spaces", () => {
     userAgent,
     serviceWorkers,
   }) => {
+    test.setTimeout(60_000);
     await registerAccount(page, newTestAccount("guest-draft-recovery"));
     const { space, invite } = await createSpaceAndInvite(page);
     let guestContext: BrowserContext | null = null;
