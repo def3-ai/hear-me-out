@@ -1,4 +1,7 @@
-import type { Dialog, Page } from "@playwright/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { BrowserContext, Dialog, Page } from "@playwright/test";
 import {
   test,
   expect,
@@ -9,6 +12,46 @@ import {
   waitForProcessing,
 } from "./fixtures";
 import { prepareRecordingInput } from "./audio-input";
+
+async function seedGuestDraft(
+  page: Page,
+  { spaceId, inviteId, title }: { spaceId: number; inviteId: number; title: string },
+) {
+  await page.evaluate(async ({ spaceId: currentSpaceId, inviteId: currentInviteId, title: draftTitle }) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("hearmeout_guest_drafts", 1);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains("drafts")) {
+          database.createObjectStore("drafts", { keyPath: "key" });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("drafts", "readwrite");
+        tx.objectStore("drafts").put({
+          key: `${currentSpaceId}:${currentInviteId}`,
+          inviteId: currentInviteId,
+          spaceId: currentSpaceId,
+          blob: new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, 0x03, 0x04])], { type: "audio/webm" }),
+          title: draftTitle,
+          duration: 2,
+          mediaType: "audio/webm",
+          submissionId: crypto.randomUUID(),
+          updatedAt: Date.now(),
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, { spaceId, inviteId, title });
+}
 
 async function joinAsGuest(page: Page, spaceId: number, token: string, guestName = "A Browser Guest") {
   await page.goto(`/spaces/join?token=${token}`);
@@ -334,60 +377,108 @@ test.describe("sharing and Spaces", () => {
     await guestPage.close();
   });
 
-  test("retries guest status after a dropped request without uploading again", { tag: "@cross-browser" }, async ({ page, browser, browserName }) => {
+  test("retries guest status after a dropped request without uploading again", { tag: "@cross-browser" }, async ({
+    page,
+    browser,
+    browserName,
+    playwright,
+    baseURL,
+    viewport,
+    userAgent,
+    serviceWorkers,
+  }) => {
     await registerAccount(page, newTestAccount("guest-processing-status-dropped"));
     const { space, invite } = await createSpaceAndInvite(page);
-    const guestPage = await browser.newPage();
-    await prepareRecordingInput(guestPage, browserName);
-    await joinAsGuest(guestPage, space.id, invite.token);
 
-    let uploadCount = 0;
-    let statusRequestCount = 0;
-    let submittedId: string | undefined;
-    await guestPage.route(`**/api/spaces/${space.id}/guest-recording`, async route => {
-      if (route.request().method() !== "POST") {
-        await route.continue();
-        return;
-      }
-      uploadCount++;
-      submittedId = route.request().postDataJSON().submissionId;
-      await route.fulfill({
-        status: 201,
-        contentType: "application/json",
-        body: JSON.stringify({ id: 128 }),
+    let guestContext: BrowserContext;
+    let guestPage: Page;
+    let webkitGuestUserDataDir: string | null = null;
+    if (browserName === "webkit") {
+      // Ephemeral WebKit contexts reject storing Blobs in IndexedDB; use a fresh disposable persistent profile.
+      webkitGuestUserDataDir = mkdtempSync(path.join(os.tmpdir(), "hearmeout-guest-webkit-"));
+      guestContext = await playwright.webkit.launchPersistentContext(webkitGuestUserDataDir, {
+        baseURL,
+        viewport,
+        userAgent,
+        serviceWorkers,
       });
-    });
-    await guestPage.route(`**/api/spaces/${space.id}/guest-recording/*/status`, async route => {
-      statusRequestCount++;
-      expect(route.request().url()).toContain(`/guest-recording/${submittedId}/status`);
-      if (statusRequestCount === 1) {
-        await route.abort("failed");
-        return;
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        headers: { "Cache-Control": "no-store" },
-        body: JSON.stringify({ status: "ready" }),
+      guestPage = guestContext.pages()[0] ?? await guestContext.newPage();
+    } else {
+      guestContext = await browser.newContext();
+      guestPage = await guestContext.newPage();
+    }
+
+    try {
+      await prepareRecordingInput(guestPage, browserName);
+      await joinAsGuest(guestPage, space.id, invite.token);
+
+      let uploadCount = 0;
+      let statusRequestCount = 0;
+      let submittedId: string | undefined;
+      await guestPage.route(`**/api/spaces/${space.id}/guest-recording`, async route => {
+        if (route.request().method() !== "POST") {
+          await route.continue();
+          return;
+        }
+        uploadCount++;
+        submittedId = route.request().postDataJSON().submissionId;
+        await route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({ id: 128 }),
+        });
       });
-    });
+      await guestPage.route(`**/api/spaces/${space.id}/guest-recording/*/status`, async route => {
+        statusRequestCount++;
+        expect(route.request().url()).toContain(`/guest-recording/${submittedId}/status`);
+        if (statusRequestCount === 1) {
+          await route.abort("failed");
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          headers: { "Cache-Control": "no-store" },
+          body: JSON.stringify({ status: "ready" }),
+        });
+      });
 
-    await guestPage.getByTestId("button-start-guest-recording").click();
-    await expect(guestPage.getByTestId("text-recording-timer")).not.toHaveText("0:00");
-    await guestPage.getByTestId("button-stop-guest-recording").click();
-    await guestPage.getByTestId("input-guest-recording-title").fill("Ready after a dropped check");
-    const droppedStatusRequest = guestPage.waitForEvent("requestfailed", request =>
-      request.url().endsWith("/status") && request.method() === "GET");
-    await guestPage.getByTestId("button-submit-guest-recording").click();
-    await droppedStatusRequest;
+      const hasMediaRecorder = await guestPage.evaluate(() => typeof window.MediaRecorder !== "undefined");
+      if (hasMediaRecorder) {
+        await guestPage.getByTestId("button-start-guest-recording").click();
+        await expect(guestPage.getByTestId("text-recording-timer")).not.toHaveText("0:00");
+        await guestPage.getByTestId("button-stop-guest-recording").click();
+        await guestPage.getByTestId("input-guest-recording-title").fill("Ready after a dropped check");
+      } else {
+        // Playwright's Linux WebKit build omits window.MediaRecorder. Seed a valid local draft so WebKit
+        // still exercises the real guest upload, aborted status fetch exception, retry timer, and ready state.
+        const guestSession = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`).then(r => r.json());
+        await seedGuestDraft(guestPage, {
+          spaceId: space.id,
+          inviteId: guestSession.inviteId,
+          title: "Ready after a dropped check",
+        });
+        await guestPage.reload();
+        await expect(guestPage.getByTestId("input-guest-recording-title")).toHaveValue("Ready after a dropped check");
+      }
 
-    const status = guestPage.getByTestId("text-guest-processing-status");
-    await expect(status).toContainText("We could not check the status just now. We will try again.");
-    await expect(status).toContainText("ready in the shared Space", { timeout: 12000 });
-    expect(statusRequestCount).toBe(2);
-    expect(uploadCount).toBe(1);
-    expect(submittedId).toMatch(/^[0-9a-f-]{36}$/i);
-    await guestPage.close();
+      const droppedStatusRequest = guestPage.waitForEvent("requestfailed", request =>
+        request.url().endsWith("/status") && request.method() === "GET");
+      await guestPage.getByTestId("button-submit-guest-recording").click();
+      await droppedStatusRequest;
+
+      const status = guestPage.getByTestId("text-guest-processing-status");
+      await expect(status).toContainText("We could not check the status just now. We will try again.");
+      await expect(status).toContainText("ready in the shared Space", { timeout: 12000 });
+      expect(statusRequestCount).toBe(2);
+      expect(uploadCount).toBe(1);
+      expect(submittedId).toMatch(/^[0-9a-f-]{36}$/i);
+    } finally {
+      await guestContext.close();
+      if (webkitGuestUserDataDir) {
+        rmSync(webkitGuestUserDataDir, { recursive: true, force: true });
+      }
+    }
   });
 
   test("stops guest status polling when recording another contribution", async ({ page, browser }) => {
