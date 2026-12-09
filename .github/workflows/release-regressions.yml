@@ -19,7 +19,7 @@ permissions:
 jobs:
   browser-integration:
     if: github.event_name != 'workflow_dispatch' || (inputs.measure_browser_cache != true && inputs.check_concurrent_browser_cache != true)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +54,7 @@ jobs:
           retention-days: 7
   cross-browser-critical:
     if: github.event_name != 'workflow_dispatch' || (inputs.measure_browser_cache != true && inputs.check_concurrent_browser_cache != true)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
