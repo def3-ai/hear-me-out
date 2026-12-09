@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>hear me out!</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup-container">
+    <header class="popup-header">
+      <img src="icons/icon48.png" alt="hear me out!" class="logo">
+      <h1>hear me out!</h1>
+      <p class="tagline">Tell Your Story. Share Your Legacy.</p>
+    </header>
+
+    <div class="popup-content">
+      <div class="trial-banner" data-testid="trial-banner">
+        <div class="trial-badge">FREE TRIAL</div>
+        <p class="trial-title">Start Your 3-Day Free Trial</p>
+        <p class="trial-subtitle">Full access to all features — no credit card required</p>
+        <button id="btn-start-trial" class="action-btn trial-btn" data-testid="button-start-trial">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3"/>
+          </svg>
+          Start Free Trial
+        </button>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="quick-actions">
+        <button id="btn-record" class="action-btn primary" data-testid="button-record">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" x2="12" y1="19" y2="22"/>
+          </svg>
+          Record a Memory
+        </button>
+        <button id="btn-timeline" class="action-btn secondary" data-testid="button-timeline">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <polyline points="12 6 12 12 16 14"/>
+          </svg>
+          View Timeline
+        </button>
+        <button id="btn-cases" class="action-btn secondary" data-testid="button-cases">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
+            <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+          </svg>
+          Case Studies
+        </button>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="features-list">
+        <div class="feature-item" data-testid="feature-recording">
+          <span class="feature-icon">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#3CB371" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            </svg>
+          </span>
+          <span>Voice & video recording</span>
+        </div>
+        <div class="feature-item" data-testid="feature-transcription">
+          <span class="feature-icon">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2196F3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
+            </svg>
+          </span>
+          <span>AI transcription</span>
+        </div>
+        <div class="feature-item" data-testid="feature-timeline">
+          <span class="feature-icon">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#3CB371" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="18" height="18" x="3" y="4" rx="2" ry="2"/>
+              <line x1="16" x2="16" y1="2" y2="6"/>
+              <line x1="8" x2="8" y1="2" y2="6"/>
+              <line x1="3" x2="21" y1="10" y2="10"/>
+            </svg>
+          </span>
+          <span>Timeline organization</span>
+        </div>
+        <div class="feature-item" data-testid="feature-free">
+          <span class="feature-icon">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2196F3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"/>
+            </svg>
+          </span>
+          <span>3-day trial included</span>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <button id="btn-open-app" class="action-btn open-app" data-testid="button-open-app">
+        Open hear me out!
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+          <polyline points="15 3 21 3 21 9"/>
+          <line x1="10" x2="21" y1="14" y2="3"/>
+        </svg>
+      </button>
+    </div>
+
+    <footer class="popup-footer">
+      <p>For families, storytellers, writers & professionals</p>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

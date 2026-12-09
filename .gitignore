@@ -1,0 +1,10 @@
+node_modules
+dist
+.cache/
+.DS_Store
+server/public
+vite.config.ts.*
+*.tar.gz
+/generated-artifacts/
+/test-results/
+/playwright-report/

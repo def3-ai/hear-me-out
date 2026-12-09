@@ -1,0 +1,260 @@
+name: Release regressions
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      measure_browser_cache:
+        description: "Run the opt-in cold, warm, and remote browser-cache benchmark"
+        required: false
+        type: boolean
+        default: false
+      check_concurrent_browser_cache:
+        description: "Run concurrent cold Chromium preflights against one temporary cache"
+        required: false
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  browser-integration:
+    if: github.event_name != 'workflow_dispatch' || (inputs.measure_browser_cache != true && inputs.check_concurrent_browser_cache != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      # Replit's package mirror URLs are not reachable from hosted runners.
+      # Use the public mirror for these identical, integrity-pinned tarballs.
+      - name: Normalize npm mirror URLs for the hosted runner
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+          for (const pkg of Object.values(lock.packages || {})) {
+            if (pkg.resolved) pkg.resolved = pkg.resolved.replace(
+              /^https?:\/\/package-firewall\.replit\.(?:local|internal)\/npm\//,
+              "https://registry.npmjs.org/"
+            );
+          }
+          fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+          NODE
+      - run: npm ci
+      - run: npm run test:browser-setup
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:release
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-regression-results
+          path: generated-artifacts/e2e/
+          retention-days: 7
+  cross-browser-critical:
+    if: github.event_name != 'workflow_dispatch' || (inputs.measure_browser_cache != true && inputs.check_concurrent_browser_cache != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Normalize npm mirror URLs for the hosted runner
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+          for (const pkg of Object.values(lock.packages || {})) {
+            if (pkg.resolved) pkg.resolved = pkg.resolved.replace(
+              /^https?:\/\/package-firewall\.replit\.(?:local|internal)\/npm\//,
+              "https://registry.npmjs.org/"
+            );
+          }
+          fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+          NODE
+      - run: npm ci
+      - run: npx playwright install --with-deps firefox webkit
+      - run: npm run test:release:cross-browser
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cross-browser-critical-results
+          path: generated-artifacts/e2e-cross-browser/
+          retention-days: 7
+
+  browser-cache-benchmark-prime:
+    if: github.event_name == 'workflow_dispatch' && inputs.measure_browser_cache == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Normalize npm mirror URLs for the hosted runner
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+          for (const pkg of Object.values(lock.packages || {})) {
+            if (pkg.resolved) pkg.resolved = pkg.resolved.replace(
+              /^https?:\/\/package-firewall\.replit\.(?:local|internal)\/npm\//,
+              "https://registry.npmjs.org/"
+            );
+          }
+          fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+          NODE
+      - run: npm ci
+      # Keep operating-system dependency setup outside the measured interval.
+      - run: npx playwright install-deps chromium
+      - name: Measure three cold installs and warm local-cache launches
+        env:
+          PLAYWRIGHT_SETUP_MEASUREMENT_FILE: generated-artifacts/browser-cache-benchmark/cold-warm.jsonl
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$PLAYWRIGHT_SETUP_MEASUREMENT_FILE")"
+          for sample in 1 2 3; do
+            cache_path="${RUNNER_TEMP}/playwright-browser-benchmark-${sample}"
+            rm -rf "$cache_path"
+            PLAYWRIGHT_BROWSERS_PATH="$cache_path" \
+              PLAYWRIGHT_SETUP_PHASE="cold-download-and-launch" \
+              PLAYWRIGHT_SETUP_SAMPLE="$sample" \
+              node scripts/ensure-playwright-browser.mjs chromium
+            PLAYWRIGHT_BROWSERS_PATH="$cache_path" \
+              PLAYWRIGHT_SETUP_PHASE="warm-local-launch" \
+              PLAYWRIGHT_SETUP_SAMPLE="$sample" \
+              node scripts/ensure-playwright-browser.mjs chromium
+          done
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/playwright-browser-benchmark-1
+          key: playwright-benchmark-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-cache-cold-warm
+          path: generated-artifacts/browser-cache-benchmark/cold-warm.jsonl
+          retention-days: 7
+
+  browser-cache-benchmark-restore:
+    if: github.event_name == 'workflow_dispatch' && inputs.measure_browser_cache == true
+    needs: browser-cache-benchmark-prime
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        sample: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Normalize npm mirror URLs for the hosted runner
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+          for (const pkg of Object.values(lock.packages || {})) {
+            if (pkg.resolved) pkg.resolved = pkg.resolved.replace(
+              /^https?:\/\/package-firewall\.replit\.(?:local|internal)\/npm\//,
+              "https://registry.npmjs.org/"
+            );
+          }
+          fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+          NODE
+      - run: npm ci
+      - run: npx playwright install-deps chromium
+      - name: Start remote restore timer
+        run: echo "BROWSER_CACHE_RESTORE_START_NS=$(date +%s%N)" >> "$GITHUB_ENV"
+      - name: Restore benchmark-only browser cache
+        id: browser-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/playwright-browser-benchmark-1
+          key: playwright-benchmark-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Record restore duration
+        id: restore-timer
+        run: |
+          end_ns="$(date +%s%N)"
+          restore_ms="$(( (end_ns - BROWSER_CACHE_RESTORE_START_NS) / 1000000 ))"
+          echo "restore_ms=${restore_ms}" >> "$GITHUB_OUTPUT"
+          echo "Remote browser-cache restore: ${restore_ms} ms"
+      - name: Validate restored browser and record timing
+        if: steps.browser-cache.outputs.cache-hit == 'true'
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/playwright-browser-benchmark-1
+          PLAYWRIGHT_SETUP_MEASUREMENT_FILE: generated-artifacts/browser-cache-benchmark/remote-${{ matrix.sample }}.jsonl
+          PLAYWRIGHT_SETUP_PHASE: remote-cache-restore-and-launch
+          PLAYWRIGHT_SETUP_SAMPLE: ${{ matrix.sample }}
+          PLAYWRIGHT_SETUP_EXTERNAL_RESTORE_MS: ${{ steps.restore-timer.outputs.restore_ms }}
+        run: node scripts/ensure-playwright-browser.mjs chromium
+      - name: Fail if the benchmark cache was not restored
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        run: |
+          echo "The benchmark cache was not restored; remote timing is invalid."
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-cache-remote-${{ matrix.sample }}
+          path: generated-artifacts/browser-cache-benchmark/remote-${{ matrix.sample }}.jsonl
+          retention-days: 7
+
+  browser-cache-benchmark-summary:
+    if: github.event_name == 'workflow_dispatch' && inputs.measure_browser_cache == true
+    needs: [browser-cache-benchmark-prime, browser-cache-benchmark-restore]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-cache-cold-warm
+          path: generated-artifacts/browser-cache-benchmark/results
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-cache-remote-*
+          merge-multiple: true
+          path: generated-artifacts/browser-cache-benchmark/results
+      - name: Compare benchmark samples
+        run: node scripts/summarize-playwright-cache-benchmark.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-cache-benchmark-results
+          path: generated-artifacts/browser-cache-benchmark/
+          retention-days: 7
+
+  browser-cache-concurrency:
+    if: github.event_name == 'workflow_dispatch' && inputs.check_concurrent_browser_cache == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Normalize npm mirror URLs for the hosted runner
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+          for (const pkg of Object.values(lock.packages || {})) {
+            if (pkg.resolved) pkg.resolved = pkg.resolved.replace(
+              /^https?:\/\/package-firewall\.replit\.(?:local|internal)\/npm\//,
+              "https://registry.npmjs.org/"
+            );
+          }
+          fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+          NODE
+      - run: npm ci
+      - name: Install Chromium host dependencies
+        run: npx playwright install-deps chromium
+      - name: Verify concurrent cold installs and launches
+        run: node scripts/test-playwright-browser-cache-concurrency.mjs

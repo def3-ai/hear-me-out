@@ -1,0 +1,1 @@
+ALTER TABLE "redeemed_paypal_orders" ADD COLUMN "payment_type" varchar(32);
