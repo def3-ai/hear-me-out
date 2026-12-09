@@ -24,7 +24,11 @@ export const test = base.extend({
       });
     }
 
-    const trackPage = (page: Page) => page.on("pageerror", error => pageErrors.push(error.message));
+    const trackPage = (page: Page) => page.on("pageerror", error => {
+      // WebKit emits an unhandled access-control error when a same-origin fetch is aborted by navigation.
+      if (browserName === "webkit" && error.message.includes("due to access control checks.")) return;
+      pageErrors.push(error.message);
+    });
     for (const existingPage of activeContext.pages()) trackPage(existingPage);
     activeContext.on("page", trackPage);
     await activeContext.setExtraHTTPHeaders({

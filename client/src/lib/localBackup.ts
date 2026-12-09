@@ -648,8 +648,8 @@ async function getSafeDownloadFilename(
 }
 
 const DETECTED_DOWNLOAD_MIME_TYPES: Record<string, string> = {
-  ogv: "video/ogg",
-  ogg: "audio/ogg",
+  // Ubuntu Firefox remaps video/ogg and OggS-sniffed blobs to .ogx; application/octet-stream preserves .ogv.
+  ogv: "application/octet-stream",
 };
 
 export async function downloadBlob(

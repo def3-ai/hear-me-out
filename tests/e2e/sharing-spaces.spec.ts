@@ -591,6 +591,10 @@ test.describe("sharing and Spaces", () => {
   });
 
   test("ignores a late status response while a newer contribution is processing", { tag: "@cross-browser" }, async ({ page, browser, browserName }) => {
+    test.skip(
+      browserName === "webkit" && process.platform === "linux",
+      "Playwright Linux WebKit omits window.MediaRecorder; two-take live capture is covered in Chromium, Firefox, and real Safari",
+    );
     await registerAccount(page, newTestAccount("guest-stale-status-response"));
     const { space, invite } = await createSpaceAndInvite(page);
     const guestPage = await browser.newPage();
@@ -962,136 +966,202 @@ test.describe("sharing and Spaces", () => {
     page,
     browser,
     browserName,
+    playwright,
+    baseURL,
+    viewport,
+    userAgent,
+    serviceWorkers,
   }) => {
     await registerAccount(page, newTestAccount("guest-draft-recovery"));
     const { space, invite } = await createSpaceAndInvite(page);
-    const guestPage = browserName === "chromium"
-      ? await browser.newPage({ permissions: ["microphone"] })
-      : await browser.newPage();
-    await prepareRecordingInput(guestPage, browserName);
-    const unauthenticatedSession = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`);
-    expect(unauthenticatedSession.status()).toBe(403);
-    await joinAsGuest(guestPage, space.id, invite.token);
-
-    const sessionResponse = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`);
-    expect(sessionResponse.status()).toBe(200);
-    const session = await sessionResponse.json();
-    expect(session).toMatchObject({ spaceId: space.id });
-    expect(session.inviteId).toEqual(expect.any(Number));
-    expect(session).not.toHaveProperty("token");
-    const draftKey = `${space.id}:${session.inviteId}`;
-
-    await guestPage.getByTestId("button-start-guest-recording").click();
-    await expect(guestPage.getByTestId("text-recording-timer")).not.toHaveText("0:00");
-    await guestPage.getByTestId("button-stop-guest-recording").click();
-    await guestPage.getByTestId("input-guest-recording-title").fill("Saved guest memory");
-    await expect(guestPage.getByTestId("text-guest-draft-status")).toContainText("Saved on this device");
-    await expect.poll(async () => (await readGuestDraft(guestPage, draftKey))?.title)
-      .toBe("Saved guest memory");
-    const savedDraft = await readGuestDraft(guestPage, draftKey);
-    expect(savedDraft).toMatchObject({
-      title: "Saved guest memory",
-      spaceId: space.id,
-      inviteId: session.inviteId,
-    });
-    expect(savedDraft?.blobSize).toBeGreaterThan(0);
-    expect(savedDraft?.submissionId).toMatch(/^[0-9a-f-]{36}$/i);
-
-    await reloadAndAcceptBeforeUnload(guestPage, browserName === "chromium");
-    await expect(guestPage.getByTestId("input-guest-recording-title")).toHaveValue("Saved guest memory");
-    await expect(guestPage.getByTestId("button-submit-guest-recording")).toBeVisible();
-    await expect(guestPage.getByTestId("text-guest-draft-status")).toContainText("Saved");
-    const restoredSession = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`).then(response => response.json());
-    expect(restoredSession.inviteId).toBe(session.inviteId);
-    const initialDraft = await readGuestDraft(guestPage, `${space.id}:${restoredSession.inviteId}`);
-    expect(initialDraft).toMatchObject({
-      title: savedDraft?.title,
-      duration: savedDraft?.duration,
-      submissionId: savedDraft?.submissionId,
-      blobSize: savedDraft?.blobSize,
-      blobSha256: savedDraft?.blobSha256,
-      spaceId: space.id,
-      inviteId: session.inviteId,
-    });
-
-    const submittedPayloads: Array<{ submissionId: string; title?: string; audioData: string }> = [];
-    const persistedResponseStatuses: number[] = [];
-    await guestPage.route(`**/api/spaces/${space.id}/guest-recording`, async route => {
-      submittedPayloads.push(route.request().postDataJSON());
-      if (submittedPayloads.length === 1) {
-        const persistedResponse = await route.fetch();
-        persistedResponseStatuses.push(persistedResponse.status());
-        await route.abort("failed");
-        return;
+    let guestContext: BrowserContext | null = null;
+    let webkitGuestUserDataDir: string | null = null;
+    try {
+      let guestPage: Page;
+      if (browserName === "webkit") {
+        webkitGuestUserDataDir = mkdtempSync(path.join(os.tmpdir(), "hearmeout-guest-webkit-"));
+        guestContext = await playwright.webkit.launchPersistentContext(webkitGuestUserDataDir, {
+          baseURL,
+          viewport,
+          userAgent,
+          serviceWorkers,
+        });
+        guestPage = guestContext.pages()[0] ?? await guestContext.newPage();
+      } else {
+        guestContext = await browser.newContext(
+          browserName === "chromium" ? { permissions: ["microphone"] } : {},
+        );
+        guestPage = await guestContext.newPage();
       }
-      await route.continue();
-    });
+      await prepareRecordingInput(guestPage, browserName);
+      const unauthenticatedSession = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`);
+      expect(unauthenticatedSession.status()).toBe(403);
+      await joinAsGuest(guestPage, space.id, invite.token);
 
-    const firstAttempt = guestPage.waitForEvent("requestfailed", request =>
-      request.url().endsWith(`/api/spaces/${space.id}/guest-recording`) &&
-      request.method() === "POST");
-    await guestPage.getByTestId("button-submit-guest-recording").click();
-    await firstAttempt;
-    expect(persistedResponseStatuses).toEqual([201]);
-    await expect(guestPage.getByTestId("text-guest-recording-submit-error")).toContainText("still here");
-    expect((await readGuestDraft(guestPage, draftKey))?.submissionId).toBe(initialDraft?.submissionId);
+      const sessionResponse = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`);
+      expect(sessionResponse.status()).toBe(200);
+      const session = await sessionResponse.json();
+      expect(session).toMatchObject({ spaceId: space.id });
+      expect(session.inviteId).toEqual(expect.any(Number));
+      expect(session).not.toHaveProperty("token");
+      const draftKey = `${space.id}:${session.inviteId}`;
 
-    await reloadAndAcceptBeforeUnload(guestPage, browserName === "chromium");
-    await expect(guestPage.getByTestId("input-guest-recording-title")).toHaveValue("Saved guest memory");
-    await expect(guestPage.getByTestId("button-submit-guest-recording")).toBeVisible();
-    expect((await readGuestDraft(guestPage, draftKey))?.submissionId).toBe(initialDraft?.submissionId);
+      const hasMediaRecorder = await guestPage.evaluate(() => typeof window.MediaRecorder !== "undefined");
+      if (hasMediaRecorder) {
+        await guestPage.getByTestId("button-start-guest-recording").click();
+        await expect(guestPage.getByTestId("text-recording-timer")).not.toHaveText("0:00");
+        await guestPage.getByTestId("button-stop-guest-recording").click();
+        await guestPage.getByTestId("input-guest-recording-title").fill("Saved guest memory");
+        await expect(guestPage.getByTestId("text-guest-draft-status")).toContainText("Saved on this device");
+      } else {
+        await seedGuestDraft(guestPage, {
+          spaceId: space.id,
+          inviteId: session.inviteId,
+          title: "Saved guest memory",
+        });
+      }
+      await expect.poll(async () => (await readGuestDraft(guestPage, draftKey))?.title)
+        .toBe("Saved guest memory");
+      const savedDraft = await readGuestDraft(guestPage, draftKey);
+      expect(savedDraft).toMatchObject({
+        title: "Saved guest memory",
+        spaceId: space.id,
+        inviteId: session.inviteId,
+      });
+      expect(savedDraft?.blobSize).toBeGreaterThan(0);
+      expect(savedDraft?.submissionId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    const successfulAttempt = guestPage.waitForResponse(response =>
-      response.url().endsWith(`/api/spaces/${space.id}/guest-recording`) &&
-      response.request().method() === "POST");
-    await guestPage.getByTestId("button-submit-guest-recording").click();
-    expect((await successfulAttempt).status()).toBe(200);
-    await expect(guestPage.getByText("Recording submitted!", { exact: true })).toBeVisible();
-    expect(submittedPayloads).toHaveLength(2);
-    expect(submittedPayloads[0].submissionId).toBe(initialDraft?.submissionId);
-    expect(submittedPayloads[1].submissionId).toBe(initialDraft?.submissionId);
-    expect(submittedPayloads[1].title).toBe("Saved guest memory");
-    expect(submittedPayloads[1].audioData).toBe(submittedPayloads[0].audioData);
-    expect(await page.request.get(`/api/spaces/${space.id}/recordings`).then(response => response.json()))
-      .toHaveLength(1);
-    await expect.poll(async () => readGuestDraft(guestPage, draftKey)).toBeNull();
-    await guestPage.close();
+      await reloadAndAcceptBeforeUnload(guestPage, browserName === "chromium");
+      await expect(guestPage.getByTestId("input-guest-recording-title")).toHaveValue("Saved guest memory");
+      await expect(guestPage.getByTestId("button-submit-guest-recording")).toBeVisible();
+      await expect(guestPage.getByTestId("text-guest-draft-status")).toContainText("Saved");
+      const restoredSession = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`).then(response => response.json());
+      expect(restoredSession.inviteId).toBe(session.inviteId);
+      const initialDraft = await readGuestDraft(guestPage, `${space.id}:${restoredSession.inviteId}`);
+      expect(initialDraft).toMatchObject({
+        title: savedDraft?.title,
+        duration: savedDraft?.duration,
+        submissionId: savedDraft?.submissionId,
+        blobSize: savedDraft?.blobSize,
+        blobSha256: savedDraft?.blobSha256,
+        spaceId: space.id,
+        inviteId: session.inviteId,
+      });
+
+      const submittedPayloads: Array<{ submissionId: string; title?: string; audioData: string }> = [];
+      const persistedResponseStatuses: number[] = [];
+      await guestPage.route(`**/api/spaces/${space.id}/guest-recording`, async route => {
+        submittedPayloads.push(route.request().postDataJSON());
+        if (submittedPayloads.length === 1) {
+          const persistedResponse = await route.fetch();
+          persistedResponseStatuses.push(persistedResponse.status());
+          await route.abort("failed");
+          return;
+        }
+        await route.continue();
+      });
+
+      const firstAttempt = guestPage.waitForEvent("requestfailed", request =>
+        request.url().endsWith(`/api/spaces/${space.id}/guest-recording`) &&
+        request.method() === "POST");
+      await guestPage.getByTestId("button-submit-guest-recording").click();
+      await firstAttempt;
+      expect(persistedResponseStatuses).toEqual([201]);
+      await expect(guestPage.getByTestId("text-guest-recording-submit-error")).toContainText("still here");
+      expect((await readGuestDraft(guestPage, draftKey))?.submissionId).toBe(initialDraft?.submissionId);
+
+      await reloadAndAcceptBeforeUnload(guestPage, browserName === "chromium");
+      await expect(guestPage.getByTestId("input-guest-recording-title")).toHaveValue("Saved guest memory");
+      await expect(guestPage.getByTestId("button-submit-guest-recording")).toBeVisible();
+      expect((await readGuestDraft(guestPage, draftKey))?.submissionId).toBe(initialDraft?.submissionId);
+
+      const successfulAttempt = guestPage.waitForResponse(response =>
+        response.url().endsWith(`/api/spaces/${space.id}/guest-recording`) &&
+        response.request().method() === "POST");
+      await guestPage.getByTestId("button-submit-guest-recording").click();
+      expect((await successfulAttempt).status()).toBe(200);
+      await expect(guestPage.getByText("Recording submitted!", { exact: true })).toBeVisible();
+      expect(submittedPayloads).toHaveLength(2);
+      expect(submittedPayloads[0].submissionId).toBe(initialDraft?.submissionId);
+      expect(submittedPayloads[1].submissionId).toBe(initialDraft?.submissionId);
+      expect(submittedPayloads[1].title).toBe("Saved guest memory");
+      expect(submittedPayloads[1].audioData).toBe(submittedPayloads[0].audioData);
+      expect(await page.request.get(`/api/spaces/${space.id}/recordings`).then(response => response.json()))
+        .toHaveLength(1);
+      await expect.poll(async () => readGuestDraft(guestPage, draftKey)).toBeNull();
+    } finally {
+      if (guestContext) await guestContext.close();
+      if (webkitGuestUserDataDir) rmSync(webkitGuestUserDataDir, { recursive: true, force: true });
+    }
   });
 
-  test("recovers a guest draft after closing and reopening its tab", { tag: "@cross-browser" }, async ({ page, browser, browserName }) => {
+  test("recovers a guest draft after closing and reopening its tab", { tag: "@cross-browser" }, async ({
+    page,
+    browser,
+    browserName,
+    playwright,
+    baseURL,
+    viewport,
+    userAgent,
+    serviceWorkers,
+  }) => {
     await registerAccount(page, newTestAccount("guest-draft-reopen-tab"));
     const { space, invite } = await createSpaceAndInvite(page);
-    const guestContext = await browser.newContext(
-      browserName === "chromium" ? { permissions: ["microphone"] } : {},
-    );
-    const firstTab = await guestContext.newPage();
-    await prepareRecordingInput(firstTab, browserName);
-    await joinAsGuest(firstTab, space.id, invite.token);
+    let guestContext: BrowserContext | null = null;
+    let webkitGuestUserDataDir: string | null = null;
+    try {
+      let firstTab: Page;
+      if (browserName === "webkit") {
+        webkitGuestUserDataDir = mkdtempSync(path.join(os.tmpdir(), "hearmeout-guest-webkit-"));
+        guestContext = await playwright.webkit.launchPersistentContext(webkitGuestUserDataDir, {
+          baseURL,
+          viewport,
+          userAgent,
+          serviceWorkers,
+        });
+        firstTab = guestContext.pages()[0] ?? await guestContext.newPage();
+      } else {
+        guestContext = await browser.newContext(
+          browserName === "chromium" ? { permissions: ["microphone"] } : {},
+        );
+        firstTab = await guestContext.newPage();
+      }
+      await prepareRecordingInput(firstTab, browserName);
+      await joinAsGuest(firstTab, space.id, invite.token);
 
-    const session = await firstTab.request.get(`/api/spaces/${space.id}/guest-session`).then(response => response.json());
-    expect(session.inviteId).toEqual(expect.any(Number));
-    const draftKey = `${space.id}:${session.inviteId}`;
-    const recordingUrl = firstTab.url();
+      const session = await firstTab.request.get(`/api/spaces/${space.id}/guest-session`).then(response => response.json());
+      expect(session.inviteId).toEqual(expect.any(Number));
+      const draftKey = `${space.id}:${session.inviteId}`;
+      const recordingUrl = firstTab.url();
 
-    await firstTab.getByTestId("button-start-guest-recording").click();
-    await expect(firstTab.getByTestId("text-recording-timer")).not.toHaveText("0:00");
-    await firstTab.getByTestId("button-stop-guest-recording").click();
-    await firstTab.getByTestId("input-guest-recording-title").fill("Recovered after closing tab");
-    await expect(firstTab.getByTestId("text-guest-draft-status")).toContainText("Saved on this device");
-    const originalDraft = await readGuestDraft(firstTab, draftKey);
-    expect(originalDraft).toMatchObject({
-      title: "Recovered after closing tab",
-      spaceId: space.id,
-      inviteId: session.inviteId,
-    });
-    expect(originalDraft?.blobSize).toBeGreaterThan(0);
-    expect(originalDraft?.submissionId).toMatch(/^[0-9a-f-]{36}$/i);
+      const hasMediaRecorder = await firstTab.evaluate(() => typeof window.MediaRecorder !== "undefined");
+      if (hasMediaRecorder) {
+        await firstTab.getByTestId("button-start-guest-recording").click();
+        await expect(firstTab.getByTestId("text-recording-timer")).not.toHaveText("0:00");
+        await firstTab.getByTestId("button-stop-guest-recording").click();
+        await firstTab.getByTestId("input-guest-recording-title").fill("Recovered after closing tab");
+        await expect(firstTab.getByTestId("text-guest-draft-status")).toContainText("Saved on this device");
+      } else {
+        await seedGuestDraft(firstTab, {
+          spaceId: space.id,
+          inviteId: session.inviteId,
+          title: "Recovered after closing tab",
+        });
+      }
+      const originalDraft = await readGuestDraft(firstTab, draftKey);
+      expect(originalDraft).toMatchObject({
+        title: "Recovered after closing tab",
+        spaceId: space.id,
+        inviteId: session.inviteId,
+      });
+      expect(originalDraft?.blobSize).toBeGreaterThan(0);
+      expect(originalDraft?.submissionId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    // Close only the tab. Keep its browser context so cookies and IndexedDB persist.
-    await firstTab.close();
-    const reopenedTab = await guestContext.newPage();
-    await prepareRecordingInput(reopenedTab, browserName);
-    await reopenedTab.goto(recordingUrl);
+      // Open the replacement tab before closing firstTab so persistent WebKit contexts stay open.
+      const reopenedTab = await guestContext.newPage();
+      await firstTab.close();
+      await prepareRecordingInput(reopenedTab, browserName);
+      await reopenedTab.goto(recordingUrl);
     await expect(reopenedTab.getByTestId("input-guest-recording-title"))
       .toHaveValue("Recovered after closing tab");
     await expect(reopenedTab.getByTestId("button-submit-guest-recording")).toBeVisible();
@@ -1155,10 +1225,13 @@ test.describe("sharing and Spaces", () => {
     expect(submittedPayloads[0].title).toBe("Recovered after closing tab");
     expect(submittedPayloads[1].title).toBe("Recovered after closing tab");
     expect(submittedPayloads[1].audioData).toBe(submittedPayloads[0].audioData);
-    expect(await page.request.get(`/api/spaces/${space.id}/recordings`).then(response => response.json()))
-      .toHaveLength(1);
-    await expect.poll(async () => readGuestDraft(reopenedTab, draftKey)).toBeNull();
-    await guestContext.close();
+      expect(await page.request.get(`/api/spaces/${space.id}/recordings`).then(response => response.json()))
+        .toHaveLength(1);
+      await expect.poll(async () => readGuestDraft(reopenedTab, draftKey)).toBeNull();
+    } finally {
+      if (guestContext) await guestContext.close();
+      if (webkitGuestUserDataDir) rmSync(webkitGuestUserDataDir, { recursive: true, force: true });
+    }
   });
 
   test("clears a saved guest recording only after explicit discard", async ({ page, browser }) => {
@@ -1209,7 +1282,16 @@ test.describe("sharing and Spaces", () => {
     await guestPage.close();
   });
 
-  test("does not restore a draft for a different invite to the same space", { tag: "@cross-browser" }, async ({ page, browser, browserName }) => {
+  test("does not restore a draft for a different invite to the same space", { tag: "@cross-browser" }, async ({
+    page,
+    browser,
+    browserName,
+    playwright,
+    baseURL,
+    viewport,
+    userAgent,
+    serviceWorkers,
+  }) => {
     await registerAccount(page, newTestAccount("guest-draft-invite-scope"));
     const { space, invite } = await createSpaceAndInvite(page);
     const secondInviteResponse = await page.request.post(`/api/spaces/${space.id}/invites`, {
@@ -1218,53 +1300,82 @@ test.describe("sharing and Spaces", () => {
     expect(secondInviteResponse.status()).toBe(201);
     const secondInvite = await secondInviteResponse.json() as { token: string };
 
-    const guestContext = await browser.newContext(
-      browserName === "chromium" ? { permissions: ["microphone"] } : {},
-    );
-    const guestPage = await guestContext.newPage();
-    await prepareRecordingInput(guestPage, browserName);
-    await joinAsGuest(guestPage, space.id, invite.token);
-    const firstSession = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`).then(response => response.json());
-    const firstDraftKey = `${space.id}:${firstSession.inviteId}`;
+    let guestContext: BrowserContext | null = null;
+    let webkitGuestUserDataDir: string | null = null;
+    try {
+      let guestPage: Page;
+      if (browserName === "webkit") {
+        webkitGuestUserDataDir = mkdtempSync(path.join(os.tmpdir(), "hearmeout-guest-webkit-"));
+        guestContext = await playwright.webkit.launchPersistentContext(webkitGuestUserDataDir, {
+          baseURL,
+          viewport,
+          userAgent,
+          serviceWorkers,
+        });
+        guestPage = guestContext.pages()[0] ?? await guestContext.newPage();
+      } else {
+        guestContext = await browser.newContext(
+          browserName === "chromium" ? { permissions: ["microphone"] } : {},
+        );
+        guestPage = await guestContext.newPage();
+      }
+      await prepareRecordingInput(guestPage, browserName);
+      await joinAsGuest(guestPage, space.id, invite.token);
+      const firstSession = await guestPage.request.get(`/api/spaces/${space.id}/guest-session`).then(response => response.json());
+      const firstDraftKey = `${space.id}:${firstSession.inviteId}`;
 
-    await guestPage.getByTestId("button-start-guest-recording").click();
-    await expect(guestPage.getByTestId("text-recording-timer")).not.toHaveText("0:00");
-    await guestPage.getByTestId("button-stop-guest-recording").click();
-    await guestPage.getByTestId("input-guest-recording-title").fill("First guest private draft");
-    await expect(guestPage.getByTestId("text-guest-draft-status")).toContainText("Saved on this device");
-    await expect.poll(async () => readGuestDraft(guestPage, firstDraftKey)).not.toBeNull();
+      const hasMediaRecorder = await guestPage.evaluate(() => typeof window.MediaRecorder !== "undefined");
+      if (hasMediaRecorder) {
+        await guestPage.getByTestId("button-start-guest-recording").click();
+        await expect(guestPage.getByTestId("text-recording-timer")).not.toHaveText("0:00");
+        await guestPage.getByTestId("button-stop-guest-recording").click();
+        await guestPage.getByTestId("input-guest-recording-title").fill("First guest private draft");
+        await expect(guestPage.getByTestId("text-guest-draft-status")).toContainText("Saved on this device");
+      } else {
+        await seedGuestDraft(guestPage, {
+          spaceId: space.id,
+          inviteId: firstSession.inviteId,
+          title: "First guest private draft",
+        });
+        await guestPage.reload();
+        await expect(guestPage.getByTestId("input-guest-recording-title")).toHaveValue("First guest private draft");
+      }
+      await expect.poll(async () => readGuestDraft(guestPage, firstDraftKey)).not.toBeNull();
 
-    const secondTab = await guestContext.newPage();
-    await joinAsGuest(secondTab, space.id, secondInvite.token, "Second guest");
-    const secondSessionResponse = await secondTab.request.get(`/api/spaces/${space.id}/guest-session`);
-    expect(secondSessionResponse.status()).toBe(200);
-    const secondSession = await secondSessionResponse.json();
-    expect(secondSession.inviteId).not.toBe(firstSession.inviteId);
-    expect(secondSession).not.toHaveProperty("token");
-    await expect(secondTab.getByTestId("button-start-guest-recording")).toBeVisible();
-    await expect(secondTab.getByTestId("input-guest-recording-title")).toHaveCount(0);
+      const secondTab = await guestContext.newPage();
+      await joinAsGuest(secondTab, space.id, secondInvite.token, "Second guest");
+      const secondSessionResponse = await secondTab.request.get(`/api/spaces/${space.id}/guest-session`);
+      expect(secondSessionResponse.status()).toBe(200);
+      const secondSession = await secondSessionResponse.json();
+      expect(secondSession.inviteId).not.toBe(firstSession.inviteId);
+      expect(secondSession).not.toHaveProperty("token");
+      await expect(secondTab.getByTestId("button-start-guest-recording")).toBeVisible();
+      await expect(secondTab.getByTestId("input-guest-recording-title")).toHaveCount(0);
 
-    const mismatchedUpload = await secondTab.request.post(`/api/spaces/${space.id}/guest-recording`, {
-      data: {
-        audioData: "YQ==",
-        title: "Must not be accepted",
-        submissionId: "b7f3cba2-18ee-4d0a-994a-4af76a31a39f",
-        expectedInviteId: firstSession.inviteId,
-      },
-    });
-    expect(mismatchedUpload.status()).toBe(409);
+      const mismatchedUpload = await secondTab.request.post(`/api/spaces/${space.id}/guest-recording`, {
+        data: {
+          audioData: "YQ==",
+          title: "Must not be accepted",
+          submissionId: "b7f3cba2-18ee-4d0a-994a-4af76a31a39f",
+          expectedInviteId: firstSession.inviteId,
+        },
+      });
+      expect(mismatchedUpload.status()).toBe(409);
 
-    let staleTabUploadAttempts = 0;
-    await guestPage.route(`**/api/spaces/${space.id}/guest-recording`, async route => {
-      staleTabUploadAttempts++;
-      await route.continue();
-    });
-    await guestPage.getByTestId("button-submit-guest-recording").click();
-    await expect(guestPage.getByTestId("text-guest-recording-submit-error"))
-      .toContainText("different guest invite");
-    expect(staleTabUploadAttempts).toBe(0);
-    expect((await readGuestDraft(guestPage, firstDraftKey))?.title).toBe("First guest private draft");
-    await guestContext.close();
+      let staleTabUploadAttempts = 0;
+      await guestPage.route(`**/api/spaces/${space.id}/guest-recording`, async route => {
+        staleTabUploadAttempts++;
+        await route.continue();
+      });
+      await guestPage.getByTestId("button-submit-guest-recording").click();
+      await expect(guestPage.getByTestId("text-guest-recording-submit-error"))
+        .toContainText("different guest invite");
+      expect(staleTabUploadAttempts).toBe(0);
+      expect((await readGuestDraft(guestPage, firstDraftKey))?.title).toBe("First guest private draft");
+    } finally {
+      if (guestContext) await guestContext.close();
+      if (webkitGuestUserDataDir) rmSync(webkitGuestUserDataDir, { recursive: true, force: true });
+    }
   });
 
   test("warns before guests leave an unsent recording and clears after discard", async ({
