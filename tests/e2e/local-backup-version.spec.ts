@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { test, expect, registerAccount, newTestAccount } from "./fixtures";
+import { prepareRecordingInput } from "./audio-input";
 
 type StoreKind = "readable" | "missing" | "wrong-key";
 
@@ -54,7 +55,9 @@ async function snapshotDatabase(
       stores: Array.from(db.objectStoreNames),
       records: await Promise.all(records.map(async record => ({
         ...record,
-        blob: record.blob instanceof Blob ? { type: record.blob.type, text: await record.blob.text() } : record.blob,
+        blob: record.blob instanceof Blob
+          ? { type: record.blob.type, size: record.blob.size, text: await record.blob.text() }
+          : record.blob,
       }))),
     };
     db.close();
@@ -379,12 +382,47 @@ test("upload finishes and saved media stays downloadable when post-save cleanup 
   expect(await readFile((await (await downloadPromise).path())!)).toEqual(Buffer.from("recoverable-after-cleanup-failure"));
 });
 
-for (const outcome of [
-  { name: "rejected upload", accepted: false },
-  { name: "accepted upload", accepted: true },
+for (const scenario of [
+  {
+    name: "rejected upload",
+    accepted: false,
+    media: "audio-file",
+    type: "audio",
+    title: "upgrade-race-original.webm",
+    bytes: "original-media-during-database-upgrade",
+    successText: "Error uploading file",
+  },
+  {
+    name: "accepted upload",
+    accepted: true,
+    media: "audio-file",
+    type: "audio",
+    title: "upgrade-race-original.webm",
+    bytes: "original-media-during-database-upgrade",
+    successText: "File uploaded!",
+  },
+  {
+    name: "accepted microphone recording",
+    accepted: true,
+    media: "microphone",
+    type: "audio",
+    title: "Recording",
+    bytes: "",
+    successText: "Recording saved!",
+  },
+  {
+    name: "accepted video upload",
+    accepted: true,
+    media: "video-file",
+    type: "video",
+    title: "upgrade-race-video.mp4",
+    bytes: "original-video-during-database-upgrade",
+    successText: "Video uploaded!",
+  },
 ]) {
-test(`${outcome.name} remains accurate when another tab upgrades during optional pruning`, { tag: "@cross-browser" }, async ({ page }) => {
-  await page.addInitScript(() => {
+ const testOptions = scenario.media === "microphone" ? {} : { tag: "@cross-browser" };
+ test(`${scenario.name} remains accurate when another tab upgrades during optional pruning`, testOptions, async ({ page, browserName }) => {
+  await page.addInitScript(({ backupTitle, backupType }) => {
     let savedUploadWriteObserved = false;
     let pruneReadIntercepted = false;
     const originalPut = IDBObjectStore.prototype.put;
@@ -411,7 +449,8 @@ test(`${outcome.name} remains accurate when another tab upgrades during optional
         this.name === "recordings" &&
         typeof value === "object" &&
         value !== null &&
-        Reflect.get(value, "title") === "upgrade-race-original.webm" &&
+        Reflect.get(value, "title") === backupTitle &&
+        Reflect.get(value, "type") === backupType &&
         Reflect.get(value, "synced") === false
       ) {
         request.addEventListener("success", () => {
@@ -466,10 +505,25 @@ test(`${outcome.name} remains accurate when another tab upgrades during optional
       }
       return originalTransaction.call(this, storeNames, mode, options);
     };
-  });
+  }, { backupTitle: scenario.title, backupType: scenario.type });
 
+  if (scenario.media === "video-file") {
+    await page.route("**/api/auth/user", async route => {
+      const response = await route.fetch();
+      const user = await response.json();
+      await route.fulfill({
+        response,
+        json: {
+          ...user,
+          canRecord: true,
+          hasVideoAccess: true,
+          subscription: { ...user.subscription, hasVideoAccess: true },
+        },
+      });
+    });
+  }
   await page.goto("/auth");
-  await registerAccount(page, newTestAccount("backup-prune-upgrade-race"));
+  await registerAccount(page, newTestAccount(`backup-prune-upgrade-race-${scenario.media}`));
   const { id: ownerId } = await page.request.get("/api/auth/user").then(response => response.json());
   await seedDatabase(page, ownerId, 1, "readable");
   await page.evaluate(async ownerId => {
@@ -508,23 +562,43 @@ test(`${outcome.name} remains accurate when another tab upgrades during optional
   const before = await snapshotDatabase(page);
 
   let uploadAttempts = 0;
-  await page.route("**/api/recordings", async route => {
+  let uploadedBytes: Buffer | undefined;
+  await page.route("**/api/recordings**", async route => {
     if (route.request().method() !== "POST") return route.continue();
     uploadAttempts += 1;
+    const payload = route.request().postDataJSON();
+    const encodedMedia = scenario.type === "video" ? payload.videoData : payload.audioData;
+    uploadedBytes = Buffer.from(encodedMedia, "base64");
     await route.fulfill({
-      status: outcome.accepted ? 201 : 503,
+      status: scenario.accepted ? 201 : 503,
       contentType: "application/json",
-      body: JSON.stringify(outcome.accepted
+      body: JSON.stringify(scenario.accepted
         ? { id: 987654, title: "Upgrade race recording" }
         : { message: "Temporary upload failure" }),
     });
   });
+  if (scenario.media === "microphone") {
+    await prepareRecordingInput(page, browserName);
+  }
   await page.goto("/record");
-  await page.getByTestId("input-file-upload").setInputFiles({
-    name: "upgrade-race-original.webm",
-    mimeType: "audio/webm",
-    buffer: Buffer.from("original-media-during-database-upgrade"),
-  });
+  if (scenario.media === "audio-file") {
+    await page.getByTestId("input-file-upload").setInputFiles({
+      name: scenario.title,
+      mimeType: "audio/webm",
+      buffer: Buffer.from(scenario.bytes),
+    });
+  } else if (scenario.media === "microphone") {
+    await page.getByTestId("button-record").click();
+    await expect(page.getByTestId("text-timer")).not.toHaveText("00:00");
+    await page.getByTestId("button-record").click();
+  } else {
+    await page.getByTestId("tab-video").click();
+    await page.getByTestId("input-video-upload").setInputFiles({
+      name: scenario.title,
+      mimeType: "video/mp4",
+      buffer: Buffer.from(scenario.bytes),
+    });
+  }
 
   await expect.poll(() => page.evaluate(() => {
     const race = Reflect.get(window, "__pruneRace") as Record<string, unknown>;
@@ -553,14 +627,14 @@ test(`${outcome.name} remains accurate when another tab upgrades during optional
   });
   await page.evaluate(() => (Reflect.get(window, "__releasePruneRead") as () => void)());
 
-  await expect(page.getByText(outcome.accepted ? "File uploaded!" : "Error uploading file", { exact: true })).toBeVisible();
-  if (outcome.accepted) {
+  await expect(page.getByText(scenario.successText, { exact: true })).toBeVisible();
+  if (scenario.accepted) {
     await expect(page.getByText("Error uploading file", { exact: true })).toHaveCount(0);
   }
   expect(uploadAttempts).toBe(1);
   await expect(page.getByTestId("backup-database-read-only")).toBeVisible();
   let downloadedOriginal: Buffer;
-  if (outcome.accepted) {
+  if (scenario.accepted) {
     await page.getByTestId("header-nav-timeline").click();
     const timelineEntryPoint = page.getByTestId("button-pending-uploads");
     await expect(timelineEntryPoint).toHaveText("Pending uploads (1)");
@@ -583,7 +657,10 @@ test(`${outcome.name} remains accurate when another tab upgrades during optional
     const download = await downloadPromise;
     downloadedOriginal = await readFile((await download.path())!);
   }
-  expect(downloadedOriginal).toEqual(Buffer.from("original-media-during-database-upgrade"));
+  const expectedBytes = scenario.media === "microphone" ? uploadedBytes : Buffer.from(scenario.bytes);
+  expect(uploadedBytes?.length).toBeGreaterThan(0);
+  expect(uploadedBytes).toEqual(expectedBytes);
+  expect(downloadedOriginal).toEqual(expectedBytes);
   expect(uploadAttempts).toBe(1);
 
   const after = await snapshotDatabase(page);
@@ -593,12 +670,15 @@ test(`${outcome.name} remains accurate when another tab upgrades during optional
     expect(after.records.find(record => record.id === oldRecord.id)).toEqual(oldRecord);
   }
   expect(after.records).toHaveLength(before.records.length + 1);
-  expect(after.records.find(record => record.id === backupId)).toMatchObject({
+  const savedRecord = after.records.find(record => record.id === backupId);
+  expect(savedRecord).toMatchObject({
     ownerId,
-    title: "upgrade-race-original.webm",
+    title: scenario.title,
+    type: scenario.type,
     synced: false,
-    blob: { type: "audio/webm", text: "original-media-during-database-upgrade" },
+    blob: { size: expectedBytes?.length },
   });
+  expect((savedRecord?.blob as { type?: string }).type).toMatch(scenario.type === "video" ? /^video\// : /^audio\//);
   const transactionAttempts = await page.evaluate(() => {
     const race = Reflect.get(window, "__pruneRace") as Record<string, unknown>;
     return {
