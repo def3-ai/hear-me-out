@@ -279,7 +279,7 @@ test.describe("sharing and Spaces", () => {
   test("retries guest status after a temporary failure without uploading again", { tag: "@cross-browser" }, async ({ page, browser, browserName }) => {
     await registerAccount(page, newTestAccount("guest-processing-status-retry"));
     const { space, invite } = await createSpaceAndInvite(page);
-    const guestPage = await browser.newPage();
+    const guestPage = await browser.newPage({ permissions: ["microphone"] });
     await prepareRecordingInput(guestPage, browserName);
     await joinAsGuest(guestPage, space.id, invite.token);
 
