@@ -1006,14 +1006,16 @@ test.describe("sharing and Spaces", () => {
       expect(session).not.toHaveProperty("token");
       const draftKey = `${space.id}:${session.inviteId}`;
 
-      const hasMediaRecorder = await guestPage.evaluate(() => typeof window.MediaRecorder !== "undefined");
-      if (hasMediaRecorder) {
+      const useLiveCapture = browserName !== "webkit" || process.platform !== "linux";
+      if (useLiveCapture) {
         await guestPage.getByTestId("button-start-guest-recording").click();
         await expect(guestPage.getByTestId("text-recording-timer")).not.toHaveText("0:00");
         await guestPage.getByTestId("button-stop-guest-recording").click();
         await guestPage.getByTestId("input-guest-recording-title").fill("Saved guest memory");
         await expect(guestPage.getByTestId("text-guest-draft-status")).toContainText("Saved on this device");
       } else {
+        // Linux WebKit's synthetic audio path can leave the recording timer at 0:00.
+        // Seed a valid draft so this test covers reload/retry behavior, not capture.
         await seedGuestDraft(guestPage, {
           spaceId: space.id,
           inviteId: session.inviteId,
