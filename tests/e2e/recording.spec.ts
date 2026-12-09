@@ -1954,7 +1954,7 @@ test.describe("recording and transcription", () => {
       });
       await new Promise<void>((resolve, reject) => {
         const transaction = db.transaction("recordings", "readwrite");
-        transaction.objectStore("recordings").put({
+        const putRequest = transaction.objectStore("recordings").put({
           id: "e2e_pending_download_error",
           ownerId,
           title: "Unable to download",
@@ -1963,8 +1963,10 @@ test.describe("recording and transcription", () => {
           createdAt: new Date(),
           synced: false,
         });
+        putRequest.onerror = () => reject(putRequest.error ?? new Error("IDB put failed"));
         transaction.oncomplete = () => resolve();
-        transaction.onerror = () => reject(transaction.error);
+        transaction.onerror = () => reject(transaction.error ?? putRequest.error ?? new Error("IDB transaction error"));
+        transaction.onabort = () => reject(transaction.error ?? putRequest.error ?? new Error("IDB transaction aborted"));
       });
       db.close();
       window.dispatchEvent(new Event("hearmeout:local-backups-changed"));
